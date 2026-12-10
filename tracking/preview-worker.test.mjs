@@ -39,6 +39,8 @@ test("preview_debug=1 rewrites the existing config and the one event", () => {
   const chapter = prepareHtml(PAGE, PREVIEW, "/home/book/capter/id/1441572", "console.log('start')", true);
   assert.equal((chapter.match(/gtag\('config'/g) || []).length, 1);
   assert.equal(chapter.includes("gtag('config', 'UA-159226588-4', { debug_mode: true })"), true);
+  assert.equal((chapter.match(/data-boylove-debug-transport/g) || []).length, 1);
+  assert.equal(chapter.includes("_dbg=1"), true);
   assert.equal(enableDebugMode("gtag('config', 'UA-159226588-4');").includes("debug_mode: true"), true);
   const plain = `        win.gtag("event", "start_reading", {\n          book_id: ctx.book_id,\n          chapter_id: ctx.chapter_id,\n        });`;
   assert.equal(scriptForDebug(plain, false).includes("debug_mode"), false);

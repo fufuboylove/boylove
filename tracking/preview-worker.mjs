@@ -40,11 +40,40 @@ export function rewriteHtmlHosts(html, previewOrigin) {
     .replaceAll("//boylove.cc", previewOrigin.replace(/^https?:/, ""));
 }
 
+const DEBUG_TRANSPORT = `<script data-boylove-debug-transport>(function(){
+  function tag(url){
+    url = String(url || "");
+    if (url.indexOf("/collect") < 0) return url;
+    if (/[?&]_dbg=/.test(url)) return url;
+    return url + (url.indexOf("?") >= 0 ? "&" : "?") + "_dbg=1";
+  }
+  var originalFetch = window.fetch;
+  if (originalFetch) window.fetch = function(input, init){
+    if (typeof input === "string") input = tag(input);
+    else if (input && input.url && String(input.url).indexOf("/collect") >= 0) input = new Request(tag(input.url), input);
+    return originalFetch.call(this, input, init);
+  };
+  if (navigator.sendBeacon) {
+    var originalBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data){ return originalBeacon(tag(url), data); };
+  }
+  var originalOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url){
+    var args = Array.prototype.slice.call(arguments);
+    args[1] = tag(url);
+    return originalOpen.apply(this, args);
+  };
+})();</script>`;
+
 export function enableDebugMode(html) {
-  return String(html || "").replace(
+  let next = String(html || "").replace(
     /gtag\(\s*(['"])config\1\s*,\s*(['"])UA-159226588-4\2\s*\)/g,
     "gtag('config', 'UA-159226588-4', { debug_mode: true })",
   );
+  if (next.includes("data-boylove-debug-transport")) return next;
+  const anchor = /<script\b[^>]*src=["']https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=UA-159226588-4["'][^>]*>\s*<\/script>/i;
+  if (anchor.test(next)) return next.replace(anchor, `${DEBUG_TRANSPORT}$&`);
+  return `${DEBUG_TRANSPORT}${next}`;
 }
 
 const DEBUG_EVENT = `        win.gtag("event", "start_reading", {

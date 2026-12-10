@@ -84,15 +84,14 @@ async function runCase(content) {
   const port = 9600 + Math.floor(Math.random() * 300);
   const profile = `/tmp/chrome-preview-${content}-${port}`;
   const chrome = spawn(CHROME, [
-    "--headless=new",
     "--no-sandbox",
     "--disable-dev-shm-usage",
     "--disable-gpu",
-    "--blink-settings=imagesEnabled=false",
+    "--window-size=1280,900",
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profile}`,
     "about:blank",
-  ], { stdio: "ignore" });
+  ], { stdio: "ignore", env: { ...process.env, DISPLAY: process.env.DISPLAY || ":1" } });
   const hits = [];
   let browser;
   try {
@@ -112,11 +111,16 @@ async function runCase(content) {
     });
     await browser.send("Network.enable", {}, sessionId);
     await browser.send("Page.enable", {}, sessionId);
-    const landing = `${PREVIEW}/?utm_source=adu&utm_medium=banner&utm_campaign=xiangxiang_web_cn&utm_content=${content}&visitor_id=verify-${content}-nodebug`;
+    const withDebug = (url) => {
+      const next = new URL(url);
+      next.searchParams.set("preview_debug", "1");
+      return next.toString();
+    };
+    const landing = withDebug(`${PREVIEW}/?utm_source=adu&utm_medium=banner&utm_campaign=xiangxiang_web_cn&utm_content=${content}&visitor_id=verify-${content}-headed`);
     const steps = [
       ["home", landing],
-      ["detail", DETAIL],
-      ["chapter", CHAPTER],
+      ["detail", withDebug(DETAIL)],
+      ["chapter", withDebug(CHAPTER)],
     ];
     for (const [name, url] of steps) {
       const before = hits.length;
@@ -135,6 +139,21 @@ async function runCase(content) {
       await sleep(200);
     }
     const readsBefore = hits.filter((hit) => hit.en === "start_reading" && hit.tid === "G-GNEQHC4ZS7").length;
+    const dialog = await browser.send("Runtime.evaluate", {
+      expression: `(() => {
+        const box = document.getElementById("dialog");
+        const style = box ? getComputedStyle(box) : null;
+        const text = box ? (box.innerText || "").replace(/\\s+/g, " ").trim() : "";
+        return JSON.stringify({
+          dialogVisible: !!(box && style && style.display !== "none" && style.visibility !== "hidden" && text.length > 0),
+          dialogText: text.slice(0, 60),
+          chapterImages: document.querySelectorAll(".reader-cartoon-image img").length,
+          clicked: false
+        });
+      })()`,
+      returnByValue: true,
+    }, sessionId);
+    console.log(content, "dialog", dialog.result && dialog.result.value);
     await browser.send("Runtime.evaluate", {
       expression: "window.scrollTo(0, document.body.scrollHeight); window.BoyloveStartReading && window.BoyloveStartReading.install(window);",
     }, sessionId);
@@ -147,7 +166,7 @@ async function runCase(content) {
 }
 
 function summarize(hit) {
-  const keep = ["en", "tid", "sid", "cid", "dl", "ep.book_id", "ep.chapter_id", "ep.debug_mode", "ep.event_category", "epn.debug_mode"];
+  const keep = ["en", "tid", "sid", "cid", "dl", "_dbg", "ep.book_id", "ep.chapter_id", "ep.debug_mode", "ep.event_category", "epn.debug_mode"];
   const out = {};
   for (const key of keep) if (hit[key] !== undefined) out[key] = hit[key];
   for (const [key, value] of Object.entries(hit)) {
@@ -200,9 +219,9 @@ for (const content of ["bn01", "bn02"]) {
   const finished = new Date();
   console.log(`TIME ${content}`, JSON.stringify({ started: stamp(started), finished: stamp(finished) }));
   report(content, result);
-  const flagged = result.hits.filter((hit) => /debug_mode|(^|[?&])_dbg=/.test(hit._raw || ""));
-  if (flagged.length) {
-    console.error(`debug flag present on ${flagged.length} hit(s)`);
+  const missing = result.hits.filter((hit) => hit.tid === "G-GNEQHC4ZS7" && (hit.en === "page_view" || hit.en === "start_reading") && !/[?&]_dbg=1/.test(hit._raw || ""));
+  if (missing.length || result.hits.filter((hit) => hit.en === "start_reading").length !== 1) {
+    console.error(`missing _dbg on ${missing.length} hit(s)`);
     process.exitCode = 1;
   }
 }
