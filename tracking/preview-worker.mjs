@@ -1,0 +1,105 @@
+/**
+ * Preview-only reverse proxy. Serves on a workers.dev hostname and fetches
+ * https://boylove.cc. It must not be given a route on boylove.cc.
+ *
+ * Chapter HTML gets the start_reading snippet. Every HTML response's existing
+ * gtag('config', 'UA-159226588-4') call gains debug_mode so DebugView can see
+ * the same single page_view. No second config is added.
+ */
+import { injectIntoHtml, isChapterPath } from "./chapter-analytics.mjs";
+import { PREVIEW_SCRIPT } from "./preview-script.mjs";
+
+const ORIGIN_HOSTS = new Set(["boylove.cc", "www.boylove.cc", "fuloveboy2.com", "www.fuloveboy2.com"]);
+
+export function rewriteAbsoluteUrl(value, previewOrigin) {
+  if (!value) return value;
+  let url;
+  try {
+    url = new URL(value, previewOrigin);
+  } catch {
+    return value;
+  }
+  if (!ORIGIN_HOSTS.has(url.hostname)) return value;
+  const next = new URL(previewOrigin);
+  next.pathname = url.pathname;
+  next.search = url.search;
+  next.hash = url.hash;
+  return next.toString();
+}
+
+export function rewriteHtmlHosts(html, previewOrigin) {
+  return String(html || "")
+    .replaceAll("https://www.boylove.cc", previewOrigin)
+    .replaceAll("http://www.boylove.cc", previewOrigin)
+    .replaceAll("https://boylove.cc", previewOrigin)
+    .replaceAll("http://boylove.cc", previewOrigin)
+    .replaceAll("https://www.fuloveboy2.com", previewOrigin)
+    .replaceAll("https://fuloveboy2.com", previewOrigin)
+    .replaceAll("//www.boylove.cc", previewOrigin.replace(/^https?:/, ""))
+    .replaceAll("//boylove.cc", previewOrigin.replace(/^https?:/, ""));
+}
+
+export function enableDebugMode(html) {
+  return String(html || "").replace(
+    /gtag\(\s*(['"])config\1\s*,\s*(['"])UA-159226588-4\2\s*\)/g,
+    "gtag('config', 'UA-159226588-4', { debug_mode: true })",
+  );
+}
+
+export function prepareHtml(html, previewOrigin, pathname, scriptSource) {
+  let next = enableDebugMode(rewriteHtmlHosts(html, previewOrigin));
+  if (isChapterPath(pathname)) next = injectIntoHtml(next, scriptSource);
+  return next;
+}
+
+function requestHeaders(request) {
+  const headers = new Headers();
+  for (const name of ["accept", "accept-language", "user-agent", "cookie", "content-type", "range"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return headers;
+}
+
+function responseHeaders(response, previewOrigin) {
+  const headers = new Headers();
+  const type = response.headers.get("content-type");
+  if (type) headers.set("content-type", type);
+  const cache = response.headers.get("cache-control");
+  if (cache) headers.set("cache-control", cache);
+  for (const cookie of response.headers.getSetCookie?.() || []) {
+    headers.append("set-cookie", cookie.replace(/;\s*domain=[^;]*/i, ""));
+  }
+  const location = response.headers.get("location");
+  if (location) headers.set("location", rewriteAbsoluteUrl(location, previewOrigin));
+  headers.set("x-boylove-preview", "start-reading");
+  return headers;
+}
+
+export async function handlePreview(request, fetchImpl, scriptSource = PREVIEW_SCRIPT) {
+  const incoming = new URL(request.url);
+  const originUrl = new URL(incoming.pathname + incoming.search, "https://boylove.cc");
+  const init = {
+    method: request.method,
+    headers: requestHeaders(request),
+    redirect: "manual",
+  };
+  if (request.method !== "GET" && request.method !== "HEAD") init.body = request.body;
+  const response = await fetchImpl(originUrl, init);
+  const headers = responseHeaders(response, incoming.origin);
+  if (request.method === "HEAD" || response.status !== 200) {
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+  const type = response.headers.get("content-type") || "";
+  if (!/text\/html/i.test(type)) {
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+  const html = prepareHtml(await response.text(), incoming.origin, incoming.pathname, scriptSource);
+  return new Response(html, { status: response.status, statusText: response.statusText, headers });
+}
+
+export default {
+  async fetch(request) {
+    return handlePreview(request, globalThis.fetch.bind(globalThis));
+  },
+};
