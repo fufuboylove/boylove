@@ -2,9 +2,10 @@
  * Preview-only reverse proxy. Serves on a workers.dev hostname and fetches
  * https://boylove.cc. It must not be given a route on boylove.cc.
  *
- * Chapter HTML gets the start_reading snippet. Every HTML response's existing
- * gtag('config', 'UA-159226588-4') call gains debug_mode so DebugView can see
- * the same single page_view. No second config is added.
+ * Chapter HTML gets the start_reading snippet. debug_mode is off unless the
+ * request has preview_debug=1, or a earlier response set boylove_preview_debug=1.
+ * That flag rewrites the existing gtag config and the one event. It does not
+ * add a second config.
  */
 import { injectIntoHtml, isChapterPath } from "./chapter-analytics.mjs";
 import { PREVIEW_SCRIPT } from "./preview-script.mjs";
@@ -46,9 +47,34 @@ export function enableDebugMode(html) {
   );
 }
 
-export function prepareHtml(html, previewOrigin, pathname, scriptSource) {
-  let next = enableDebugMode(rewriteHtmlHosts(html, previewOrigin));
-  if (isChapterPath(pathname)) next = injectIntoHtml(next, scriptSource);
+const DEBUG_EVENT = `        win.gtag("event", "start_reading", {
+          book_id: ctx.book_id,
+          chapter_id: ctx.chapter_id,
+        });`;
+
+export function scriptForDebug(source, debug) {
+  if (!debug) return source;
+  return String(source).replace(
+    DEBUG_EVENT,
+    `        win.gtag("event", "start_reading", {
+          book_id: ctx.book_id,
+          chapter_id: ctx.chapter_id,
+          debug_mode: true,
+        });`,
+  );
+}
+
+export function debugFromRequest(url, cookieHeader) {
+  const flag = url.searchParams.get("preview_debug");
+  if (flag === "1" || flag === "true") return true;
+  if (flag === "0" || flag === "false") return false;
+  return /(?:^|;\s*)boylove_preview_debug=1(?:;|$)/.test(cookieHeader || "");
+}
+
+export function prepareHtml(html, previewOrigin, pathname, scriptSource, debug = false) {
+  let next = rewriteHtmlHosts(html, previewOrigin);
+  if (debug) next = enableDebugMode(next);
+  if (isChapterPath(pathname)) next = injectIntoHtml(next, scriptForDebug(scriptSource, debug));
   return next;
 }
 
@@ -87,6 +113,14 @@ export async function handlePreview(request, fetchImpl, scriptSource = PREVIEW_S
   if (request.method !== "GET" && request.method !== "HEAD") init.body = request.body;
   const response = await fetchImpl(originUrl, init);
   const headers = responseHeaders(response, incoming.origin);
+  const debug = debugFromRequest(incoming, request.headers.get("cookie"));
+  const flag = incoming.searchParams.get("preview_debug");
+  if (flag === "1" || flag === "true") {
+    headers.append("set-cookie", "boylove_preview_debug=1; Path=/; Max-Age=86400; Secure; SameSite=Lax");
+  } else if (flag === "0" || flag === "false") {
+    headers.append("set-cookie", "boylove_preview_debug=; Path=/; Max-Age=0; Secure; SameSite=Lax");
+  }
+  headers.set("x-boylove-preview", debug ? "start-reading-debug" : "start-reading");
   if (request.method === "HEAD" || response.status !== 200) {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
@@ -94,7 +128,7 @@ export async function handlePreview(request, fetchImpl, scriptSource = PREVIEW_S
   if (!/text\/html/i.test(type)) {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
-  const html = prepareHtml(await response.text(), incoming.origin, incoming.pathname, scriptSource);
+  const html = prepareHtml(await response.text(), incoming.origin, incoming.pathname, scriptSource, debug);
   return new Response(html, { status: response.status, statusText: response.statusText, headers });
 }
 

@@ -112,7 +112,7 @@ async function runCase(content) {
     });
     await browser.send("Network.enable", {}, sessionId);
     await browser.send("Page.enable", {}, sessionId);
-    const landing = `${PREVIEW}/?utm_source=adu&utm_medium=banner&utm_campaign=xiangxiang_web_cn&utm_content=${content}&visitor_id=verify-${content}`;
+    const landing = `${PREVIEW}/?utm_source=adu&utm_medium=banner&utm_campaign=xiangxiang_web_cn&utm_content=${content}&visitor_id=verify-${content}-nodebug`;
     const steps = [
       ["home", landing],
       ["detail", DETAIL],
@@ -180,8 +180,30 @@ function report(content, result) {
   }));
 }
 
+function stamp(date) {
+  const taipei = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Taipei",
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(date);
+  return { utc: date.toISOString(), taipei: `${taipei} Asia/Taipei` };
+}
+
 for (const content of ["bn01", "bn02"]) {
+  const started = new Date();
   const result = await runCase(content);
+  const finished = new Date();
+  console.log(`TIME ${content}`, JSON.stringify({ started: stamp(started), finished: stamp(finished) }));
   report(content, result);
+  const flagged = result.hits.filter((hit) => /debug_mode|(^|[?&])_dbg=/.test(hit._raw || ""));
+  if (flagged.length) {
+    console.error(`debug flag present on ${flagged.length} hit(s)`);
+    process.exitCode = 1;
+  }
 }
 console.log("\nOK");
