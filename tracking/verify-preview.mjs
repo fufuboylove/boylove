@@ -100,15 +100,40 @@ async function runCase(content) {
     await browser.ready;
     const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+    const requests = new Map();
+    const clarity = [];
     browser.on((message) => {
-      if (message.method !== "Network.requestWillBeSent") return;
-      const request = message.params && message.params.request;
-      if (!request || !isCollect(request.url)) return;
-      for (const hit of parseHits(request.url, request.postData)) {
-        hit._raw = `${request.url}\n${request.postData || ""}`;
-        hits.push(hit);
+      const params = message.params || {};
+      if (message.method === "Network.requestWillBeSent") {
+        const request = params.request;
+        if (!request) return;
+        const id = params.requestId;
+        const host = (() => { try { return new URL(request.url).hostname; } catch { return ""; } })();
+        const ga4 = /(^|\.)analytics\.google\.com$|(^|\.)google-analytics\.com$/.test(host) && new URL(request.url).pathname === "/g/collect";
+        if (ga4) {
+          requests.set(id, { method: request.method, status: null, error: "", postData: request.postData || "" });
+          for (const hit of parseHits(request.url, request.postData)) {
+            hit._raw = `${request.url}\n${request.postData || ""}`;
+            hit._id = id;
+            hit._method = request.method;
+            hits.push(hit);
+          }
+        } else if (host.endsWith("clarity.ms") && request.url.includes("/collect")) {
+          clarity.push(request.url.includes("_dbg="));
+        }
+        return;
+      }
+      if (message.method === "Network.responseReceived" && requests.has(params.requestId)) {
+        requests.get(params.requestId).status = params.response && params.response.status;
+      }
+      if (message.method === "Network.loadingFailed" && requests.has(params.requestId)) {
+        const row = requests.get(params.requestId);
+        row.status = 0;
+        row.error = params.errorText || "failed";
       }
     });
+    browser._requests = requests;
+    browser._clarity = clarity;
     await browser.send("Network.enable", {}, sessionId);
     await browser.send("Page.enable", {}, sessionId);
     const withDebug = (url) => {
@@ -116,7 +141,7 @@ async function runCase(content) {
       next.searchParams.set("preview_debug", "1");
       return next.toString();
     };
-    const landing = withDebug(`${PREVIEW}/?utm_source=adu&utm_medium=banner&utm_campaign=xiangxiang_web_cn&utm_content=${content}&visitor_id=verify-${content}-headed`);
+    const landing = withDebug(`${PREVIEW}/?utm_source=adu&utm_medium=banner&utm_campaign=xiangxiang_web_cn&utm_content=${content}&visitor_id=verify-${content}-dbgfix`);
     const steps = [
       ["home", landing],
       ["detail", withDebug(DETAIL)],
@@ -158,7 +183,21 @@ async function runCase(content) {
       expression: "window.scrollTo(0, document.body.scrollHeight); window.BoyloveStartReading && window.BoyloveStartReading.install(window);",
     }, sessionId);
     await sleep(2000);
-    return { hits, readsBefore, readsAfter: hits.filter((hit) => hit.en === "start_reading" && hit.tid === "G-GNEQHC4ZS7").length };
+    for (const hit of hits) {
+      const row = requests.get(hit._id);
+      if (row) {
+        hit._status = row.status;
+        hit._error = row.error;
+        hit._method = row.method;
+      }
+    }
+    return {
+      hits,
+      clarityDbg: clarity.filter(Boolean).length,
+      clarityTotal: clarity.length,
+      readsBefore,
+      readsAfter: hits.filter((hit) => hit.en === "start_reading" && hit.tid === "G-GNEQHC4ZS7").length,
+    };
   } finally {
     if (browser) browser.close();
     chrome.kill("SIGKILL");
@@ -166,7 +205,7 @@ async function runCase(content) {
 }
 
 function summarize(hit) {
-  const keep = ["en", "tid", "sid", "cid", "dl", "_dbg", "ep.book_id", "ep.chapter_id", "ep.debug_mode", "ep.event_category", "epn.debug_mode"];
+  const keep = ["en", "tid", "sid", "cid", "dl", "_dbg", "ep.book_id", "ep.chapter_id", "ep.debug_mode", "_status", "_method", "_error"];
   const out = {};
   for (const key of keep) if (hit[key] !== undefined) out[key] = hit[key];
   for (const [key, value] of Object.entries(hit)) {
@@ -219,9 +258,13 @@ for (const content of ["bn01", "bn02"]) {
   const finished = new Date();
   console.log(`TIME ${content}`, JSON.stringify({ started: stamp(started), finished: stamp(finished) }));
   report(content, result);
-  const missing = result.hits.filter((hit) => hit.tid === "G-GNEQHC4ZS7" && (hit.en === "page_view" || hit.en === "start_reading") && !/[?&]_dbg=1/.test(hit._raw || ""));
-  if (missing.length || result.hits.filter((hit) => hit.en === "start_reading").length !== 1) {
-    console.error(`missing _dbg on ${missing.length} hit(s)`);
+  const tracked = result.hits.filter((hit) => hit.tid === "G-GNEQHC4ZS7" && (hit.en === "page_view" || hit.en === "start_reading"));
+  const bad = tracked.filter((hit) => !/[?&]_dbg=1/.test(hit._raw || "") || (hit._status !== 200 && hit._status !== 204));
+  const views = tracked.filter((hit) => hit.en === "page_view").length;
+  const reads = tracked.filter((hit) => hit.en === "start_reading").length;
+  console.log(content, "clarity", result.clarityTotal, "clarityDbg", result.clarityDbg, "views", views, "reads", reads);
+  if (bad.length || views !== 3 || reads !== 1 || result.clarityDbg) {
+    console.error(`bad collects ${bad.length}`);
     process.exitCode = 1;
   }
 }

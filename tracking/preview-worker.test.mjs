@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { enableDebugMode, prepareHtml, rewriteAbsoluteUrl, scriptForDebug } from "./preview-worker.mjs";
+import { enableDebugMode, isGa4Collect, prepareHtml, rewriteAbsoluteUrl, scriptForDebug, tagGa4Collect } from "./preview-worker.mjs";
 
 const PREVIEW = "https://boylove-start-reading-preview.boylove-cc.workers.dev";
+
+test("debug transport tags only GA4 /g/collect and keeps an existing _dbg", () => {
+  const ga = "https://analytics.google.com/g/collect?v=2&tid=G-GNEQHC4ZS7&en=page_view";
+  assert.equal(tagGa4Collect(ga), `${ga}&_dbg=1`);
+  assert.equal(tagGa4Collect(`${ga}&_dbg=1`), `${ga}&_dbg=1`);
+  assert.equal(isGa4Collect("https://www.google-analytics.com/g/collect?v=2"), true);
+  assert.equal(isGa4Collect("https://region1.analytics.google.com/g/collect?v=2"), true);
+  assert.equal(tagGa4Collect("https://q.clarity.ms/collect?id=abc"), "https://q.clarity.ms/collect?id=abc");
+  assert.equal(tagGa4Collect("https://stats.g.doubleclick.net/g/collect?tid=G-GNEQHC4ZS7"), "https://stats.g.doubleclick.net/g/collect?tid=G-GNEQHC4ZS7");
+  assert.equal(tagGa4Collect("https://analytics.google.com/g/collect/extra"), "https://analytics.google.com/g/collect/extra");
+});
 
 test("preview rewrites the site host and leaves the image host alone", () => {
   assert.equal(

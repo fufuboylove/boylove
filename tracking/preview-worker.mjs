@@ -40,27 +40,57 @@ export function rewriteHtmlHosts(html, previewOrigin) {
     .replaceAll("//boylove.cc", previewOrigin.replace(/^https?:/, ""));
 }
 
+export function isGa4Collect(url, base) {
+  try {
+    const parsed = new URL(String(url), base || "https://preview.example/");
+    const host = parsed.hostname.toLowerCase();
+    const gaHost = host === "analytics.google.com" || host.endsWith(".analytics.google.com")
+      || host === "google-analytics.com" || host.endsWith(".google-analytics.com");
+    return gaHost && parsed.pathname === "/g/collect";
+  } catch {
+    return false;
+  }
+}
+
+export function tagGa4Collect(url, base) {
+  const value = String(url || "");
+  if (!isGa4Collect(value, base)) return value;
+  if (/[?&]_dbg=/.test(value)) return value;
+  return `${value}${value.includes("?") ? "&" : "?"}_dbg=1`;
+}
+
 const DEBUG_TRANSPORT = `<script data-boylove-debug-transport>(function(){
+  function isGa4(url){
+    try {
+      var parsed = new URL(String(url), location.href);
+      var host = parsed.hostname.toLowerCase();
+      var ga = host === "analytics.google.com" || host.endsWith(".analytics.google.com") || host === "google-analytics.com" || host.endsWith(".google-analytics.com");
+      return ga && parsed.pathname === "/g/collect";
+    } catch (e) { return false; }
+  }
   function tag(url){
-    url = String(url || "");
-    if (url.indexOf("/collect") < 0) return url;
-    if (/[?&]_dbg=/.test(url)) return url;
-    return url + (url.indexOf("?") >= 0 ? "&" : "?") + "_dbg=1";
+    var value = String(url || "");
+    if (!isGa4(value) || /[?&]_dbg=/.test(value)) return value;
+    return value + (value.indexOf("?") >= 0 ? "&" : "?") + "_dbg=1";
   }
   var originalFetch = window.fetch;
   if (originalFetch) window.fetch = function(input, init){
-    if (typeof input === "string") input = tag(input);
-    else if (input && input.url && String(input.url).indexOf("/collect") >= 0) input = new Request(tag(input.url), input);
+    try {
+      if (typeof input === "string" && isGa4(input)) return originalFetch.call(this, tag(input), init);
+    } catch (e) {}
     return originalFetch.call(this, input, init);
   };
   if (navigator.sendBeacon) {
     var originalBeacon = navigator.sendBeacon.bind(navigator);
-    navigator.sendBeacon = function(url, data){ return originalBeacon(tag(url), data); };
+    navigator.sendBeacon = function(url, data){
+      try { if (isGa4(url)) return originalBeacon(tag(url), data); } catch (e) {}
+      return originalBeacon(url, data);
+    };
   }
   var originalOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url){
     var args = Array.prototype.slice.call(arguments);
-    args[1] = tag(url);
+    try { if (typeof args[1] === "string" && isGa4(args[1])) args[1] = tag(args[1]); } catch (e) {}
     return originalOpen.apply(this, args);
   };
 })();</script>`;
