@@ -1,0 +1,16 @@
+name = "boylove-chapter-start-reading"
+main = "worker.mjs"
+compatibility_date = "2024-12-01"
+
+# Serve the existing gtag snippet unchanged. Only chapter HTML is rewritten.
+# Do not attach this worker to the anti-lost Pages project.
+
+[[rules]]
+type = "Text"
+globs = ["start-reading.js"]
+fallthrough = true
+
+# Suggested route, not applied by this file:
+# boylove.cc/home/book/capter/id/*
+# www.boylove.cc/home/book/capter/id/*
+# *.boylove.cc and mirror hosts that serve the same origin HTML
